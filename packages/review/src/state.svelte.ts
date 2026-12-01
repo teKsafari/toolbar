@@ -11,9 +11,11 @@ import { TOOLBAR_CLOSED_KEY, toolbarClosedOn } from '@toolbar/shared/areas/ext-u
 import { errorText } from './errors';
 import { platform, type ReviewFailure, type ReviewRequestMap, type ReviewRequestType, type ReviewResult, type ReviewTake, type ReviewTrace } from './platform';
 import { docPlacement, place, resolve } from './track';
+import { diffBlocks, makeEditable, readBlocks, type Block } from './edit';
+import { editStats, statsLine, type TextEdit, type TextEditMode } from '@toolbar/shared/areas/text-edit';
 import { anchorOf, elementAt, frameAt, frameOf, labelOf, marksBox, pageInfo, painted, pageSelection, selectionElement, shapesBox, targetOf, visibleRect } from './page';
 
-export type Tool = 'comment' | 'shot' | ShapeType;
+export type Tool = 'comment' | 'shot' | 'edit' | ShapeType;
 export type Corner = 'br' | 'bl' | 'tr' | 'tl';
 
 /**
@@ -42,6 +44,8 @@ export interface Draft {
   anchor?: FeedbackAnchor;
   shapes: FeedbackShape[];
   quote?: string;
+  /** kind `edit`: the passages changed with the Edit text tool (D-215) */
+  edit?: TextEdit;
   marks?: Rect[];
   cropBlobId?: string;
   cropPreview?: string;
@@ -160,6 +164,11 @@ export class Review {
   /** the platform asks who leaves the notes (the embed): the composer shows a name field until it is saved once */
   askName = $state(false);
   reviewerName = $state('');
+  /** the Edit text tool's reading of the page when it was turned on, and how to undo edit mode (D-215) */
+  private editBase: Block[] | null = null;
+  private editOff: (() => void) | null = null;
+  /** how the agent should take the next edit; remembered between edits on this page */
+  editMode: TextEditMode = $state('exact');
 
   /** the platform can crop the page (the extension always; the embed through its DOM rasteriser) */
   get canScreenshot(): boolean {
@@ -314,6 +323,8 @@ export class Review {
   }
 
   sleep() {
+    // edits made so far are kept as a note: closing the toolbar never throws them away
+    if (this.tool === 'edit') this.finishEdit(true);
     this.confirmClose = false;
     this.naming = false;
     this.endNote();
@@ -371,7 +382,10 @@ export class Review {
   setTool(t: Tool | null) {
     if (t === 'shot' && !this.canScreenshot) return;
     if (this.draft) this.cancelDraft();
+    const was = this.tool;
     this.tool = this.tool === t ? null : t;
+    if (was === 'edit' && this.tool !== 'edit') this.finishEdit();
+    else if (this.tool === 'edit' && was !== 'edit') this.startEdit();
     this.hover = null;
     this.drawing = null;
     this.chip = null;
@@ -518,6 +532,73 @@ export class Review {
     this.finishTypeahead(end);
   }
 
+  // ---------- editing the page's text (D-215) ----------
+
+  /** Edit text on: read the page, then let the reviewer type in it. */
+  private startEdit() {
+    this.hover = null;
+    this.chip = null;
+    getSelection()?.removeAllRanges();
+    this.editBase = readBlocks();
+    this.editOff = makeEditable();
+  }
+
+  /**
+   * Edit text off (the tool again, Esc, another tool, Done): what changed becomes a draft note of
+   * kind `edit`, with its composer open; `quiet` stores it at once (the toolbar is closing).
+   */
+  finishEdit(quiet = false) {
+    const base = this.editBase;
+    this.editOff?.();
+    this.editOff = null;
+    this.editBase = null;
+    if (this.tool === 'edit') this.tool = null;
+    if (!base) return;
+    getSelection()?.removeAllRanges();
+    const passages = diffBlocks(base, readBlocks());
+    if (!passages.length) {
+      if (!quiet) toasts.show('No text changed');
+      return;
+    }
+    const hunks = passages.map(({ at: _at, ...h }) => h);
+    const at = passages.find((p) => p.at)?.at ?? null;
+    const r = at?.getBoundingClientRect();
+    const draft: Draft = {
+      id: null,
+      kind: 'edit',
+      label: `Text edits: ${statsLine(editStats(hunks))}`,
+      target: at ? (targetOf(at) ?? undefined) : undefined,
+      anchor: at && r ? anchorOf(at, r.left + Math.min(12, r.width / 2), r.top + Math.min(12, r.height / 2)) : undefined,
+      edit: { mode: this.editMode, hunks },
+      shapes: [],
+      comment: '',
+      intent: 'change',
+      severity: 'important',
+      at: r ? { x: Math.min(r.right, innerWidth - 360), y: Math.max(8, r.top) } : { x: innerWidth - 360, y: innerHeight - 320 },
+      locatorP: at ? locate({ kind: 'element', at: { x: r!.left + 4, y: r!.top + 4 } }) : locate({ kind: 'page' }),
+    };
+    if (quiet) {
+      this.draft = draft;
+      void this.saveDraft();
+      return;
+    }
+    this.openDraft(draft);
+  }
+
+  /** The reviewer's note on one passage of the draft's edit. */
+  setHunkNote(i: number, note: string) {
+    const h = this.draft?.edit?.hunks[i];
+    if (!h) return;
+    if (note.trim()) h.note = note.slice(0, 4000);
+    else delete h.note;
+  }
+
+  /** The draft's edit: use the wording as typed, or as a direction for similar text. */
+  setEditMode(mode: TextEditMode) {
+    this.editMode = mode;
+    if (this.draft?.edit) this.draft.edit = { ...this.draft.edit, mode };
+  }
+
   // ---------- screenshots ----------
 
   /**
@@ -601,11 +682,12 @@ export class Review {
     this.draft = {
       id: it.id,
       kind: it.kind,
-      label: it.kind === 'voice' ? 'Voice note' : it.kind === 'text' ? `Text "${(it.quote ?? '').slice(0, 39)}"` : labelOf(it.target),
+      label: it.kind === 'edit' && it.edit ? `Text edits: ${statsLine(editStats(it.edit.hunks))}` : it.kind === 'voice' ? 'Voice note' : it.kind === 'text' ? `Text "${(it.quote ?? '').slice(0, 39)}"` : labelOf(it.target),
       target: it.target,
       anchor: it.anchor,
       shapes: it.shapes,
       quote: it.quote,
+      ...(it.edit ? { edit: it.edit } : {}),
       marks: it.marks,
       cropRect: it.cropRect,
       cropBlobId: it.cropBlobId,
@@ -646,12 +728,12 @@ export class Review {
       // cancelled meanwhile, or the clip failed to save: the composer stays for the person to decide
       if (this.draft !== d || stopped === 'failed') return;
     }
-    if (!d.comment.trim() && !d.voiceBlobId && d.kind !== 'shot' && d.kind !== 'draw') return void toasts.show('Write a comment or record a voice note');
+    if (!d.comment.trim() && !d.voiceBlobId && d.kind !== 'shot' && d.kind !== 'draw' && d.kind !== 'edit') return void toasts.show('Write a comment or record a voice note');
     this.draft = null;
     const job = this.saving.then(async () => {
       let r: { ok: true } | ReviewFailure;
       if (d.id) {
-        r = await send('review.update', { id: d.id, patch: { comment: d.comment, intent: d.intent, severity: d.severity, voiceBlobId: d.voiceBlobId, voiceDurationMs: d.voiceDurationMs } });
+        r = await send('review.update', { id: d.id, patch: { comment: d.comment, intent: d.intent, severity: d.severity, voiceBlobId: d.voiceBlobId, voiceDurationMs: d.voiceDurationMs, ...(d.edit ? { edit: $state.snapshot(d.edit) as TextEdit } : {}) } });
       } else {
         const locator = d.locatorP ? await within(d.locatorP, LOCATOR_WAIT_MS) : undefined;
         const item: NewReviewItem = {
@@ -662,6 +744,7 @@ export class Review {
           intent: d.intent,
           severity: d.severity,
           ...(d.quote ? { quote: d.quote } : {}),
+          ...(d.edit ? { edit: $state.snapshot(d.edit) as TextEdit } : {}),
           ...(d.marks ? { marks: $state.snapshot(d.marks) as Rect[] } : {}),
           ...(d.target ? { target: $state.snapshot(d.target) as TargetRef } : {}),
           ...(locator ? { locator } : {}),

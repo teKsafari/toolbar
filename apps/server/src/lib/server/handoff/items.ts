@@ -4,6 +4,7 @@
 // them one by one. Read with plain SQL so the folder works with or without that table.
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db/index.ts';
+import type { TextEdit } from '@toolbar/shared/areas/text-edit';
 
 export interface ItemRow {
   id: string;
@@ -11,6 +12,8 @@ export interface ItemRow {
   kind: string;
   comment: string;
   quote: string | null;
+  /** kind `edit` (D-215) */
+  edit: TextEdit | null;
   target: Record<string, unknown> | null;
   locator: Record<string, unknown> | null;
   shapes: Record<string, unknown>[];
@@ -57,6 +60,7 @@ export async function feedbackItemsOf(db: Db, recordingId: string): Promise<Item
     kind: String(r.kind),
     comment: String(r.comment ?? ''),
     quote: (r.quote as string | null) ?? null,
+    edit: json<TextEdit>(r.edit),
     target: json(r.target),
     locator: json(r.locator),
     shapes: json<Record<string, unknown>[]>(r.shapes) ?? [],

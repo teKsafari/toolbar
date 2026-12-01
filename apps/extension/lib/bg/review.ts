@@ -177,6 +177,7 @@ async function submit(svc: CaptureService, traces: TraceController, tabId: numbe
       kind: it.kind,
       comment: it.comment,
       ...(it.quote ? { quote: it.quote } : {}),
+      ...(it.edit ? { edit: it.edit } : {}),
       ...(it.target ? { target: it.target } : {}),
       ...(it.locator ? { locator: it.locator } : {}),
       ...(it.anchor ? { anchor: it.anchor } : {}),

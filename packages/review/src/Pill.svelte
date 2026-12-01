@@ -15,6 +15,7 @@
 
   const tools: { tool: Tool; icon: IconName; label: string; key: string }[] = [
     { tool: 'comment', icon: 'comment', label: 'Comment on an element', key: 'C' },
+    { tool: 'edit', icon: 'text', label: 'Edit the page text', key: 'E' },
     { tool: 'shot', icon: 'camera', label: 'Screenshot an element', key: 'S' },
     { tool: 'rect', icon: 'rect', label: 'Rectangle', key: 'R' },
     { tool: 'arrow', icon: 'arrow', label: 'Arrow', key: 'A' },
@@ -313,6 +314,14 @@
         <button type="button" class="skip" data-testid="review-note-skip" onclick={() => r.endNote()}>Skip</button>
       </div>
     {/if}
+    {#if r.tool === 'edit'}
+      <!-- D-215: the page is editable; one line says how to finish -->
+      <div class="title-row note-row edit-row" use:fitIn data-nb-interactive data-testid="review-edit-row">
+        <span class="take edit-take"><Icon name="text" size={13} />Editing</span>
+        <span class="edit-hint">Select text and delete it, or type over it.</span>
+        <button type="button" class="send" data-testid="review-edit-done" onclick={() => r.setTool(null)}>Done <kbd class="k">Esc</kbd></button>
+      </div>
+    {/if}
     {#if r.confirmClose}
       <div class="confirm" use:fitIn role="alertdialog" aria-label={r.running ? 'Stop trace?' : 'Stop voice note?'} data-nb-interactive data-testid="review-close-confirm">
         <span>{r.running ? 'Stop trace?' : 'Stop voice note?'}</span>
@@ -374,6 +383,10 @@
   .note-row { flex-direction: row; align-items: center; padding-left: 10px; }
   .take { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 7px; margin-right: 4px; border-radius: 12px; background: var(--nb-chrome-2); color: var(--nb-on-chrome); font: var(--nb-weight-semibold) 11px/24px var(--nb-font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .take :global(svg) { color: var(--nb-chrome-danger); }
+  .edit-take :global(svg) { color: var(--nb-on-chrome); }
+  .edit-row { padding: 4px 4px 4px 10px; }
+  .edit-hint { flex: 1; min-width: 0; color: var(--nb-on-chrome-muted); font: var(--nb-weight-medium) 12px/1.3 var(--nb-font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .k { font: 10px/1 var(--nb-font-mono); opacity: 0.7; }
   /* phone width (390 px): the pill wraps onto two rows, so Send and Close stay on screen (D-185) */
   @media (max-width: 520px) {
     .pill { flex-wrap: wrap; justify-content: center; height: auto; padding: 6px; row-gap: 4px; max-width: calc(100vw - 24px); overflow: visible; }

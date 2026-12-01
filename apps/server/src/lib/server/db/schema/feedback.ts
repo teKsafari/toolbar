@@ -18,9 +18,11 @@ export const feedbackItem = pgTable(
     clientId: uuid('client_id').notNull(),
     /** number on the pin (M-18) */
     n: integer('n').notNull(),
-    kind: text('kind', { enum: ['element', 'text', 'draw', 'shot', 'voice', 'note'] }).notNull(),
+    kind: text('kind', { enum: ['element', 'text', 'draw', 'shot', 'voice', 'note', 'edit'] }).notNull(),
     comment: text('comment').notNull().default(''),
     quote: text('quote'),
+    /** kind `edit`: { mode, hunks: [{ before, after, selector, tag, heading, prev }] } (D-215) */
+    edit: jsonb('edit'),
     /** locator packet of the element (TargetRef) */
     target: jsonb('target'),
     /** locator packet from the extension (D-164): route files, Svelte dev source, mapped errors */

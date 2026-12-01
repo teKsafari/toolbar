@@ -3,6 +3,7 @@
 import type { Rect, TargetRef } from '../../events.ts';
 import type { LocatorPacket } from '../../locator.ts';
 import type { FeedbackAnchor, FeedbackContext, FeedbackIntent, FeedbackKind, FeedbackPage, FeedbackSeverity, FeedbackShape } from '../../areas/reviewer.ts';
+import type { TextEdit } from '../../areas/text-edit.ts';
 
 /** One unsent item as the page sees it (blobs stay in the worker's IndexedDB). */
 export interface ReviewItem {
@@ -12,6 +13,8 @@ export interface ReviewItem {
   kind: FeedbackKind;
   comment: string;
   quote?: string;
+  /** kind `edit`: the passages changed on the page, before and after (D-215) */
+  edit?: TextEdit;
   target?: TargetRef;
   /** locator packet from `locator.capture`, taken when the note was made (D-164) */
   locator?: LocatorPacket;
@@ -34,7 +37,7 @@ export interface ReviewItem {
 /** What the page sends to add an item; the worker numbers it and reads its context. */
 export type NewReviewItem = Omit<ReviewItem, 'n' | 'context' | 't' | 'id'> & { id?: string };
 
-export type ReviewPatch = Partial<Pick<ReviewItem, 'comment' | 'intent' | 'severity' | 'voiceBlobId' | 'voiceDurationMs' | 'shapes'>>;
+export type ReviewPatch = Partial<Pick<ReviewItem, 'comment' | 'intent' | 'severity' | 'voiceBlobId' | 'voiceDurationMs' | 'shapes' | 'edit'>>;
 
 export interface ReviewSubmitResult {
   recordingId: string;

@@ -5,6 +5,7 @@
 // `feedback` made at submit). Import from '@toolbar/shared/areas/reviewer'.
 import { z } from 'zod';
 import { locatorPacketSchema, rectSchema, targetRefSchema } from '../schemas.ts';
+import { textEditSchema } from './text-edit.ts';
 
 /**
  * What a feedback item points at.
@@ -14,8 +15,9 @@ import { locatorPacketSchema, rectSchema, targetRefSchema } from '../schemas.ts'
  * - `shot`: a screenshot of one element, with a comment
  * - `voice`: a voice note on the whole trace or session (no element)
  * - `note`: a comment on the page as a whole
+ * - `edit`: the reviewer edited the page's text in place; `edit` holds the passages before and after (D-215)
  */
-export const FEEDBACK_KINDS = ['element', 'text', 'draw', 'shot', 'voice', 'note'] as const;
+export const FEEDBACK_KINDS = ['element', 'text', 'draw', 'shot', 'voice', 'note', 'edit'] as const;
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
 
 /** Agent-facing tags from the owner's taste notes (M-17). */
@@ -111,6 +113,8 @@ export const feedbackItemInputSchema = z.object({
   comment: z.string().max(10_000).default(''),
   /** highlighted text (kind `text`) */
   quote: z.string().max(5_000).optional(),
+  /** kind `edit`: the passages the reviewer changed on the page, before and after (D-215) */
+  edit: textEditSchema.optional(),
   target: targetRefSchema.optional(),
   /** locator packet (D-128, D-164): route files, Svelte dev source, mapped errors of the last minute */
   locator: locatorPacketSchema.optional().catch(undefined),
@@ -167,7 +171,7 @@ export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
  * The title a capture gets when the reviewer types none: the first line of the first trace note
  * (D-214), else of the first comment, else where it was made.
  */
-export function autoFeedbackTitle(items: readonly { comment: string; page: { url: string } }[], takes: readonly { note: string }[] = [], pageUrl?: string): string {
+export function autoFeedbackTitle(items: readonly { comment: string; kind?: string; page: { url: string } }[], takes: readonly { note: string }[] = [], pageUrl?: string): string {
   const line = (s: string) => s.trim().split('\n')[0]?.trim() ?? '';
   const first = takes.map((t) => line(t.note)).find(Boolean) ?? items.map((i) => line(i.comment)).find(Boolean) ?? '';
   if (first) return first.length > 80 ? `${first.slice(0, 79)}…` : first;
@@ -177,7 +181,7 @@ export function autoFeedbackTitle(items: readonly { comment: string; page: { url
   } catch {
     /* no page */
   }
-  const what = takes.length > 1 ? `${takes.length} traces` : takes.length ? 'Trace' : 'Feedback';
+  const what = takes.length > 1 ? `${takes.length} traces` : takes.length ? 'Trace' : items.length && items.every((i) => i.kind === 'edit') ? 'Text edits' : 'Feedback';
   return where ? `${what} on ${where}` : what;
 }
 
@@ -196,6 +200,7 @@ export const REVIEW_KEYS = {
   list: 'l',
   hidePins: 'h',
   trace: 'x',
+  edit: 'e',
 } as const;
 
 /** Colors for drawings on the page; the first is the default. */
