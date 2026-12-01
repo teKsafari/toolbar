@@ -9,6 +9,7 @@
   import { getStroke } from 'perfect-freehand';
   import { REVIEW_KEYS, type FeedbackShape } from '@toolbar/shared/areas/reviewer';
   import { setGuard, swallowClicksFor } from './guard';
+  import { UI_HOST_TAG } from '@toolbar/shared/constants';
   import { review as r, type Tool } from './state.svelte';
   import { samePage, setOwnRoot, typingIn } from './page';
   import { docPlacement, place, setActive, startTracking, type Placed, type Placement } from './track';
@@ -67,6 +68,8 @@
     // but never the app: no link opens, no button acts, no shortcut of the app fires while typing
     if (r.tool === 'edit') {
       if (e instanceof KeyboardEvent) {
+        // typing in a margin card: our own field, not the page
+        if ((e.target as Element | null)?.localName === UI_HOST_TAG) return false;
         const mod = e.ctrlKey || e.metaKey;
         if (mod && e.shiftKey && (e.key === '.' || e.key === '>' || e.code === 'Period')) return false;
         if (e.type === 'keydown' && (e.key === 'Escape' || (mod && e.key === 'Enter'))) {
@@ -75,6 +78,10 @@
         }
         e.stopImmediatePropagation();
         return false;
+      }
+      if (e.type === 'click') {
+        const cut = (e.target as Element | null)?.closest?.('del[data-tb-diff]');
+        if (cut) r.restoreCut(cut);
       }
       return e.type === 'click' || e.type === 'dblclick' || e.type === 'auxclick' || e.type === 'dragstart' || e.type === 'contextmenu';
     }
@@ -199,6 +206,22 @@
   const showPins = $derived(r.awake && !blocked && !r.pinsHidden && !r.hiding);
   const drawingTool = $derived(r.tool === 'rect' || r.tool === 'arrow' || r.tool === 'freehand');
   let hoverPin: string | null = $state(null);
+  /** the margin cards: a column right of the changed text, each beside its passage, stacked without overlap */
+  const CARD_H = 66;
+  const cards = $derived.by(() => {
+    void r.tick;
+    const rows = r.editCards
+      .filter((c) => c.el.isConnected)
+      .map((c, k) => ({ ...c, key: k, b: c.el.getBoundingClientRect() }))
+      .sort((a, b) => a.b.top - b.b.top);
+    const right = Math.max(0, ...rows.map((c) => c.b.right));
+    const x = Math.max(8, Math.min(innerWidth - 248, right + 20));
+    let y = -Infinity;
+    return rows.map((c) => {
+      y = Math.max(c.b.top, y + CARD_H + 8);
+      return { ...c, x, y };
+    });
+  });
 </script>
 
 {#snippet shape(s: FeedbackShape, live = false)}
@@ -287,6 +310,15 @@
       </button>
     {/if}
 
+    {#if (r.tool === 'edit' || r.draft?.edit) && r.editCards.length}
+      <!-- D-215: suggestion mode's margin, one card per changed passage, beside it, while editing and after Done -->
+      {#each cards as c, i (c.key)}
+        <div class="ecard" class:has={!!r.cardNotes.get(c.el)} style:left="{c.x}px" style:top="{c.y}px" data-nb-interactive data-testid="review-edit-card">
+          <div class="ehead"><span class="en">{i + 1}</span>{c.removed ? `Cut ${c.removed} ${c.removed === 1 ? 'word' : 'words'}` : ''}{c.removed && c.added ? ', ' : ''}{c.added ? `added ${c.added}` : ''}{!c.removed && !c.added ? 'Changed' : ''}</div>
+          <input type="text" maxlength="4000" placeholder="Why? (optional)" value={r.cardNotes.get(c.el) ?? ''} oninput={(e) => r.setCardNote(c.el, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.blur(); } }} aria-label="Note on change {i + 1}" data-testid="review-edit-card-note" />
+        </div>
+      {/each}
+    {/if}
     {#if r.draft}
       <Composer />
     {/if}
@@ -323,6 +355,13 @@
   .pin:focus-visible { outline: 2px solid var(--nb-focus); outline-offset: 2px; }
   .preview { position: fixed; pointer-events: none; max-width: 240px; display: flex; flex-direction: column; gap: 2px; padding: 6px 9px; border-radius: var(--nb-radius-md); background: var(--nb-surface); color: var(--nb-text); border: 1px solid var(--nb-border); font: 12px/1.4 var(--nb-font-sans); box-shadow: var(--nb-shadow-lg); }
   .preview q { color: var(--nb-text-muted); font-style: italic; }
+  .ecard { position: fixed; pointer-events: auto; width: 232px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--nb-radius-md); background: var(--nb-surface); border: 1px solid var(--nb-border); border-left: 3px solid #16a34a; box-shadow: var(--nb-shadow-md); font: 12px/1.3 var(--nb-font-sans); color: var(--nb-text); transition: top var(--nb-dur-fast) var(--nb-ease-out); }
+  .ehead { display: flex; align-items: center; gap: 6px; color: var(--nb-text-muted); font-weight: var(--nb-weight-medium); }
+  .en { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; background: var(--nb-surface-sunken); color: var(--nb-text); font-size: 10.5px; font-weight: var(--nb-weight-semibold); }
+  .ecard.has .en { background: var(--nb-accent); color: var(--nb-on-accent); }
+  .ecard input { all: unset; box-sizing: border-box; width: 100%; height: 28px; padding: 0 8px; border-radius: var(--nb-radius-sm); border: 1px solid var(--nb-border-strong); color: var(--nb-text); font: 12px/1 var(--nb-font-sans); }
+  .ecard input::placeholder { color: var(--nb-text-faint); }
+  .ecard input:focus { border-color: var(--nb-focus); box-shadow: var(--nb-focus-ring); }
   .chip { all: unset; position: fixed; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--nb-chrome); color: var(--nb-on-chrome); font: var(--nb-weight-medium) 12px/1 var(--nb-font-sans); box-shadow: inset 0 0 0 1px var(--nb-chrome-border), var(--nb-shadow-md); transition: background-color var(--nb-dur-fast) var(--nb-ease-out); }
   .chip:hover { background: var(--nb-chrome-2); }
   .chip:focus-visible { outline: 2px solid var(--nb-chrome-accent); outline-offset: 2px; }

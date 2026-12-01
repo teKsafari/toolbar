@@ -72,18 +72,25 @@ test('edit the page text in place: the agent gets the passages and a word diff',
   await page.keyboard.type('No. Most');
   await select(page, '.faq p', ', ready and eager to help you with any questions you might have');
   await page.keyboard.press('Delete');
+  await expect(page.locator('del[data-tb-diff]').first()).toBeVisible();
+  await ui(page, 'review-edit-card-note').nth(1).fill('Nobody needs to be told who the product is for twice.');
+  await page.evaluate(() => scrollTo(0, 0));
   if (OUT) await page.screenshot({ path: `${OUT}/editing.png` });
 
+  await page.keyboard.press('Escape'); // leaves the card's field
   await page.keyboard.press('Escape');
   await expect(ui(page, 'review-composer')).toHaveAttribute('data-kind', 'edit');
   expect(await page.evaluate(() => document.body.isContentEditable), 'edit mode ends').toBe(false);
-  await expect(ui(page, 'review-edit-diff').locator('del').first()).toBeVisible();
+  await expect(page.locator('del[data-tb-diff]').first()).toBeVisible();
+  await page.evaluate(() => scrollTo(0, 0));
+  if (OUT) await page.screenshot({ path: `${OUT}/inline.png` });
   await ui(page, 'review-edit-direction').click();
-  await ui(page, 'review-edit-note').nth(1).fill('Nobody needs to be told who the product is for twice.');
   await ui(page, 'review-comment').fill('Too much hand-holding. Trust the reader: say what it does once and stop.');
   if (OUT) await page.screenshot({ path: `${OUT}/composer.png` });
   await ui(page, 'review-add').click();
   await expect(ui(page, 'review-pin')).toHaveCount(1);
+  expect(await page.locator('del[data-tb-diff]').count(), 'the drawn diff comes off the page').toBe(0);
+  await expect(page.locator('h1')).toHaveText('Unlock the full potential of your team');
 
   await ui(page, 'review-send').click();
   await page.keyboard.type('Landing copy: cut the hand-holding');

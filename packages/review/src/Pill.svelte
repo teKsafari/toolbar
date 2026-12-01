@@ -15,7 +15,7 @@
 
   const tools: { tool: Tool; icon: IconName; label: string; key: string }[] = [
     { tool: 'comment', icon: 'comment', label: 'Comment on an element', key: 'C' },
-    { tool: 'edit', icon: 'text', label: 'Edit the page text', key: 'E' },
+    { tool: 'edit', icon: 'text', label: 'Suggest edits to the page text', key: 'E' },
     { tool: 'shot', icon: 'camera', label: 'Screenshot an element', key: 'S' },
     { tool: 'rect', icon: 'rect', label: 'Rectangle', key: 'R' },
     { tool: 'arrow', icon: 'arrow', label: 'Arrow', key: 'A' },
@@ -317,8 +317,8 @@
     {#if r.tool === 'edit'}
       <!-- D-215: the page is editable; one line says how to finish -->
       <div class="title-row note-row edit-row" use:fitIn data-nb-interactive data-testid="review-edit-row">
-        <span class="take edit-take"><Icon name="text" size={13} />Editing</span>
-        <span class="edit-hint">Select text and delete it, or type over it.</span>
+        <span class="take edit-take"><Icon name="text" size={13} />Suggesting</span>
+        <span class="edit-hint">Delete or type over text. Click a cut to undo it.</span>
         <button type="button" class="send" data-testid="review-edit-done" onclick={() => r.setTool(null)}>Done <kbd class="k">Esc</kbd></button>
       </div>
     {/if}

@@ -7,6 +7,10 @@
 import { UI_HOST_TAG } from '@toolbar/shared/constants';
 import type { TextEditHunk } from '@toolbar/shared/areas/text-edit';
 import { targetOf } from './page';
+import { wordDiff } from '@toolbar/shared/areas/text-edit';
+
+/** A cut the reviewer made in suggesting mode: the text stays on the page, struck through, until Done. */
+export const isCut = (n: Node | null): n is HTMLElement => !!n && n.nodeType === 1 && (n as Element).localName === 'del' && (n as Element).hasAttribute('data-tb-diff');
 
 export interface Block {
   el: Element;
@@ -56,7 +60,7 @@ export function readBlocks(root: Element = document.body): Block[] {
     acceptNode(n) {
       if (n.nodeType === 1) {
         const el = n as Element;
-        if (el.localName === UI_HOST_TAG || SKIP.has(el.localName) || el.getAttribute('aria-hidden') === 'true') return NodeFilter.FILTER_REJECT;
+        if (el.localName === UI_HOST_TAG || SKIP.has(el.localName) || el.getAttribute('aria-hidden') === 'true' || isCut(el)) return NodeFilter.FILTER_REJECT;
         return el.localName === 'br' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
@@ -91,6 +95,8 @@ export function readBlocks(root: Element = document.body): Block[] {
 export interface Passage extends TextEditHunk {
   /** the element the pin goes on: the first changed block still on the page, else the one before */
   at: Element | null;
+  /** one element on both sides: the diff can be drawn inside it on the page */
+  el?: Element;
 }
 
 const clipEnd = (s: string, n: number) => (s.length > n ? `…${s.slice(s.length - n + 1)}` : s);
@@ -120,7 +126,7 @@ export function diffBlocks(before: Block[], after: Block[]): Passage[] {
     // the same elements on both sides: one passage each, as the source has them
     if (was.length === now.length && was.every((b, i) => b.el === now[i]!.el)) {
       was.forEach((b, i) => {
-        if (b.text !== now[i]!.text) out.push(passage([b], [now[i]!], i === 0 ? (pi >= 0 ? before[pi]! : null) : was[i - 1]!, headingBefore(before, pi + 1 + i)));
+        if (b.text !== now[i]!.text) out.push({ ...passage([b], [now[i]!], i === 0 ? (pi >= 0 ? before[pi]! : null) : was[i - 1]!, headingBefore(before, pi + 1 + i)), el: b.el });
       });
       continue;
     }
@@ -152,11 +158,158 @@ function passage(was: Block[], now: Block[], prev: Block | null, heading: string
   };
 }
 
+// ---------- suggesting mode (D-215) ----------
+// Like a word processor's suggesting mode: deleting text does not remove it, it wraps it in a
+// struck-through <del data-tb-diff> (not editable, left out of readBlocks), typed text is marked
+// with a green CSS highlight, and both show while the reviewer edits. Done reads the page without
+// the cuts; when the note is added or cancelled the cuts are taken off the page.
+
+const INS = 'tb-edit-ins';
+let sheet: CSSStyleSheet | null = null;
+
+/** Our styles in the page's own document: a constructed sheet, so a strict CSP still applies it. */
+function pageStyles() {
+  if (sheet) return;
+  sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    `del[data-tb-diff]{color:#b91c1c!important;background:rgb(220 38 38 / .12)!important;text-decoration:line-through!important;text-decoration-thickness:1px!important;cursor:pointer;border-radius:2px}
+del[data-tb-diff]:hover{background:rgb(220 38 38 / .22)!important}
+::highlight(${INS}){background-color:rgb(22 163 74 / .22);color:inherit}`,
+  );
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+
+/** Text nodes whose nearest block is `el`, in order, cuts left out (the text readBlocks gave the block). */
+function ownText(el: Element): Text[] {
+  const out: Text[] = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode(n) {
+      if (n.nodeType === 1) {
+        const e = n as Element;
+        if (e.localName === UI_HOST_TAG || SKIP.has(e.localName) || e.getAttribute('aria-hidden') === 'true' || isCut(e)) return NodeFilter.FILTER_REJECT;
+        const d = getComputedStyle(e).display;
+        if (d !== 'contents' && !d.startsWith('inline') && d !== 'ruby') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) out.push(n as Text);
+  return out;
+}
+
+/** Ranges of the words typed into `el` (the + runs of its word diff), or none when the text does not match. */
+export function insertRanges(el: Element, before: string, after: string): Range[] {
+  if (!el.isConnected) return [];
+  const map: { n: Text; o: number }[] = [];
+  let norm = '';
+  let space: { n: Text; o: number } | null = null;
+  for (const n of ownText(el)) {
+    for (let o = 0; o < n.data.length; o++) {
+      if (/\s/.test(n.data[o]!)) {
+        if (norm && !space) space = { n, o };
+        continue;
+      }
+      if (space) {
+        norm += ' ';
+        map.push(space);
+        space = null;
+      }
+      norm += n.data[o];
+      map.push({ n, o });
+    }
+  }
+  if (norm !== after) return [];
+  const out: Range[] = [];
+  let pos = 0;
+  for (const op of wordDiff(before, after)) {
+    if (op.op === '-') continue;
+    if (op.op === '+') {
+      // the space that joins the typed words to the text is not part of what was typed
+      const lead = op.text.length - op.text.trimStart().length;
+      const trail = op.text.length - op.text.trimEnd().length;
+      const a = map[pos + lead];
+      const b = map[pos + op.text.length - 1 - trail];
+      if (a && b && op.text.trim()) {
+        const r = document.createRange();
+        r.setStart(a.n, a.o);
+        r.setEnd(b.n, b.o + 1);
+        out.push(r);
+      }
+    }
+    pos += op.text.length;
+  }
+  return out;
+}
+
+/** Mark the typed words on the page (replaces what was marked before). */
+export function markInserts(ranges: Range[]) {
+  if (typeof Highlight !== 'function' || !CSS.highlights) return;
+  pageStyles();
+  if (ranges.length) CSS.highlights.set(INS, new Highlight(...ranges));
+  else CSS.highlights.delete(INS);
+}
+
+/** Put a cut's text back. */
+export function restoreCut(del: Element) {
+  del.replaceWith(...del.childNodes);
+}
+
+/** Take the struck-through cuts and the typed-word marks off the page: it shows the edited text. */
+export function clearSuggestions() {
+  for (const d of document.querySelectorAll('del[data-tb-diff]')) d.remove();
+  markInserts([]);
+}
+
+/** Wrap the editable text of `range` in cuts; the cuts, merged with cuts beside them. */
+function strike(range: Range): HTMLElement[] {
+  const root = range.commonAncestorContainer;
+  const texts: Text[] = [];
+  if (root.nodeType === 3) texts.push(root as Text);
+  else {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (range.intersectsNode(n)) texts.push(n as Text);
+  }
+  const dels: HTMLElement[] = [];
+  for (const t of texts) {
+    if (!t.parentElement?.isContentEditable || t.parentElement.closest('del[data-tb-diff]')) continue;
+    const start = t === range.startContainer ? range.startOffset : 0;
+    const end = t === range.endContainer ? range.endOffset : t.data.length;
+    if (end <= start) continue;
+    let node = t;
+    if (end < node.data.length) node.splitText(end);
+    if (start > 0) node = node.splitText(start);
+    let del: HTMLElement = document.createElement('del');
+    del.dataset.tbDiff = '';
+    del.setAttribute('contenteditable', 'false');
+    node.before(del);
+    del.append(node);
+    const prev = del.previousSibling;
+    if (isCut(prev)) {
+      prev.append(...del.childNodes);
+      del.remove();
+      del = prev;
+    }
+    const next = del.nextSibling;
+    if (isCut(next)) {
+      del.append(...next.childNodes);
+      next.remove();
+    }
+    if (!dels.includes(del)) dels.push(del);
+  }
+  return dels;
+}
+
+const DELETES = /^delete/;
+const REPLACES = new Set(['insertText', 'insertReplacementText', 'insertFromPaste', 'insertFromDrop', 'insertParagraph', 'insertLineBreak', 'insertFromYank']);
+
 /**
- * Edit mode on the page: the body becomes editable (our own host stays read-only), spell checking
- * is off so the page does not fill with red lines. Returns the function that puts it back.
+ * Edit mode on the page in suggesting mode: the body becomes editable (our own host stays
+ * read-only, spell checking off), deletions become cuts and `changed` runs after every edit.
+ * Returns the function that puts the page back to normal editing state (cuts stay until cleared).
  */
-export function makeEditable(): () => void {
+export function makeEditable(changed: () => void): () => void {
+  pageStyles();
   const body = document.body;
   const host = document.querySelector(UI_HOST_TAG);
   const had = { ce: body.getAttribute('contenteditable'), sc: body.getAttribute('spellcheck'), host: host?.getAttribute('contenteditable') ?? null };
@@ -164,7 +317,85 @@ export function makeEditable(): () => void {
   body.setAttribute('spellcheck', 'false');
   host?.setAttribute('contenteditable', 'false');
   body.dataset.tbEditing = '';
+  const undo: HTMLElement[] = [];
+  const caret = (node: Node, after: boolean) => {
+    const s = getSelection();
+    if (!s) return;
+    const r = document.createRange();
+    if (after) r.setStartAfter(node);
+    else r.setStartBefore(node);
+    r.collapse(true);
+    s.removeAllRanges();
+    s.addRange(r);
+  };
+  const onBefore = (ev: Event) => {
+    const e = ev as InputEvent;
+    const t = e.target as Element | null;
+    if (!t || t.localName === UI_HOST_TAG || !(t as HTMLElement).isContentEditable || t.closest('input,textarea')) return;
+    const sel = getSelection();
+    if (!sel?.rangeCount) return;
+    if (e.inputType === 'historyUndo') {
+      const d = undo.pop();
+      if (d?.isConnected) {
+        e.preventDefault();
+        restoreCut(d);
+        changed();
+      }
+      return;
+    }
+    if (DELETES.test(e.inputType)) {
+      e.preventDefault();
+      const back = /Backward/.test(e.inputType);
+      let range = sel.getRangeAt(0).cloneRange();
+      // a caret: take the character, word or line beside it, stepping over cuts already made
+      for (let i = 0; i < 6 && range.collapsed; i++) {
+        sel.modify('extend', back ? 'backward' : 'forward', /Word/.test(e.inputType) ? 'word' : /Line/.test(e.inputType) ? 'lineboundary' : 'character');
+        const r = sel.getRangeAt(0).cloneRange();
+        if (r.collapsed) break;
+        const frag = r.cloneContents();
+        const plain = [...frag.childNodes].some((n) => !isCut(n) && (n.textContent ?? '') !== '');
+        if (plain) range = r;
+        else {
+          // only cuts in reach: move past them and try again
+          if (back) sel.collapseToStart();
+          else sel.collapseToEnd();
+        }
+      }
+      if (range.collapsed) return;
+      const dels = strike(range);
+      if (!dels.length) return;
+      undo.push(...dels);
+      caret(back ? dels[0]! : dels[dels.length - 1]!, !back);
+      changed();
+      return;
+    }
+    if (REPLACES.has(e.inputType) && !sel.isCollapsed) {
+      e.preventDefault();
+      const dels = strike(sel.getRangeAt(0));
+      if (dels.length) {
+        undo.push(...dels);
+        caret(dels[dels.length - 1]!, true);
+      }
+      if (e.inputType === 'insertParagraph') document.execCommand('insertParagraph');
+      else if (e.inputType === 'insertLineBreak') document.execCommand('insertLineBreak');
+      else {
+        const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+        if (text) document.execCommand('insertText', false, text);
+      }
+      changed();
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onInput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(changed, 120);
+  };
+  document.addEventListener('beforeinput', onBefore, true);
+  document.addEventListener('input', onInput, true);
   return () => {
+    clearTimeout(timer);
+    document.removeEventListener('beforeinput', onBefore, true);
+    document.removeEventListener('input', onInput, true);
     const put = (el: Element | null | undefined, name: string, v: string | null) => (v === null ? el?.removeAttribute(name) : el?.setAttribute(name, v));
     put(body, 'contenteditable', had.ce);
     put(body, 'spellcheck', had.sc);

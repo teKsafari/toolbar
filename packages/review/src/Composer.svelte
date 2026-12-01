@@ -80,14 +80,22 @@
   {#if d.quote}<blockquote data-testid="review-composer-quote">{d.quote.length > 200 ? d.quote.slice(0, 199) + '…' : d.quote}</blockquote>{/if}
   {#if d.edit}
     <!-- D-215: what the agent gets, as the reviewer sees it; then how literally to take it -->
+    {@const shown = r.editEls.filter(Boolean).length}
+    {#if shown}
+      <p class="onpage" data-testid="review-edit-onpage">{shown === d.edit.hunks.length ? 'Your suggestions are marked on the page,' : `${shown} of ${d.edit.hunks.length} suggestions are marked on the page,`} with a note card beside each.</p>
+    {/if}
+    {#if shown < d.edit.hunks.length}
     <div class="diffs" data-testid="review-edit-diff">
       {#each d.edit.hunks as h, i (i)}
+        {#if !r.editEls[i]}
         <div class="hunk">
           <p class="diff">{#each wordDiff(h.before, h.after) as o, k (k)}{#if o.op === '='}<span>{o.text.length > 160 ? o.text.slice(0, 60) + ' … ' + o.text.slice(-60) : o.text}</span>{:else if o.op === '-'}<del>{o.text}</del>{:else}<ins>{o.text}</ins>{/if}{/each}</p>
           <input class="hnote" type="text" maxlength="4000" placeholder="Note on this change (optional)" aria-label="Note on change {i + 1}" spellcheck="true" value={h.note ?? ''} oninput={(e) => r.setHunkNote(i, e.currentTarget.value)} onkeydown={key} data-testid="review-edit-note" />
         </div>
+        {/if}
       {/each}
     </div>
+    {/if}
     <div class="seg" role="radiogroup" aria-label="How the agent should take these edits">
       <button type="button" role="radio" aria-checked={d.edit.mode === 'exact'} class:on={d.edit.mode === 'exact'} title="The agent puts this wording in the source as you typed it" data-testid="review-edit-exact" onclick={() => r.setEditMode('exact')}>Use this wording</button>
       <button type="button" role="radio" aria-checked={d.edit.mode === 'direction'} class:on={d.edit.mode === 'direction'} title="The agent applies these edits and makes the same kind of change to similar text elsewhere" data-testid="review-edit-direction" onclick={() => r.setEditMode('direction')}>Write like this</button>
@@ -159,6 +167,7 @@
   textarea:focus { border-color: var(--nb-focus); box-shadow: var(--nb-focus-ring); }
   .diffs { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: var(--nb-radius-md); background: var(--nb-surface-sunken); font: 12px/1.5 var(--nb-font-sans); color: var(--nb-text-body); }
   .diff { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .onpage { margin: 0; font-size: 12px; color: var(--nb-text-muted); }
   .hunk { display: flex; flex-direction: column; gap: 4px; }
   .hunk + .hunk { padding-top: 6px; border-top: 1px solid var(--nb-border); }
   .hnote { all: unset; box-sizing: border-box; width: 100%; height: 26px; padding: 0 8px; border-radius: var(--nb-radius-sm); background: var(--nb-surface); border: 1px solid var(--nb-border); color: var(--nb-text); font: 12px/1 var(--nb-font-sans); }

@@ -11,7 +11,7 @@ import { TOOLBAR_CLOSED_KEY, toolbarClosedOn } from '@toolbar/shared/areas/ext-u
 import { errorText } from './errors';
 import { platform, type ReviewFailure, type ReviewRequestMap, type ReviewRequestType, type ReviewResult, type ReviewTake, type ReviewTrace } from './platform';
 import { docPlacement, place, resolve } from './track';
-import { diffBlocks, makeEditable, readBlocks, type Block } from './edit';
+import { clearSuggestions, diffBlocks, insertRanges, makeEditable, markInserts, readBlocks, restoreCut, type Block } from './edit';
 import { editStats, statsLine, type TextEdit, type TextEditMode } from '@toolbar/shared/areas/text-edit';
 import { anchorOf, elementAt, frameAt, frameOf, labelOf, marksBox, pageInfo, painted, pageSelection, selectionElement, shapesBox, targetOf, visibleRect } from './page';
 
@@ -169,6 +169,12 @@ export class Review {
   private editOff: (() => void) | null = null;
   /** how the agent should take the next edit; remembered between edits on this page */
   editMode: TextEditMode = $state('exact');
+  /** per passage of the draft's edit: the element its margin card sits beside, or null (D-215) */
+  editEls: (Element | null)[] = $state.raw([]);
+  /** suggestion mode's margin cards: one per changed passage, with its word counts */
+  editCards: { el: Element; removed: number; added: number }[] = $state.raw([]);
+  /** the reviewer's notes in the margin cards, by passage element */
+  cardNotes: Map<Element, string> = $state.raw(new Map());
 
   /** the platform can crop the page (the extension always; the embed through its DOM rasteriser) */
   get canScreenshot(): boolean {
@@ -331,6 +337,7 @@ export class Review {
     if (this.voice) void this.cancelVoice();
     this.tool = null;
     this.draft = null;
+    this.clearEdits();
     this.hover = null;
     this.drawing = null;
     this.chip = null;
@@ -532,35 +539,60 @@ export class Review {
     this.finishTypeahead(end);
   }
 
-  // ---------- editing the page's text (D-215) ----------
+  // ---------- editing the page's text, in suggestion mode (D-215) ----------
 
-  /** Edit text on: read the page, then let the reviewer type in it. */
+  /** Edit text on: read the page, then let the reviewer edit it; cuts and typed words show as they happen. */
   private startEdit() {
     this.hover = null;
     this.chip = null;
     getSelection()?.removeAllRanges();
+    this.clearEdits();
     this.editBase = readBlocks();
-    this.editOff = makeEditable();
+    this.editOff = makeEditable(() => this.refreshSuggestions());
+  }
+
+  /** After each edit: mark the typed words and put a card in the margin beside each changed passage. */
+  refreshSuggestions() {
+    const base = this.editBase;
+    if (!base) return;
+    const passages = diffBlocks(base, readBlocks());
+    markInserts(passages.flatMap((p) => (p.el ? insertRanges(p.el, p.before, p.after) : [])));
+    this.editCards = passages.flatMap((p) => {
+      const el = p.el ?? p.at;
+      return el ? [{ el, ...editStats([p]) }] : [];
+    });
+  }
+
+  /** A suggestion's cut clicked while editing: its text comes back. */
+  restoreCut(del: Element) {
+    restoreCut(del);
+    this.refreshSuggestions();
   }
 
   /**
    * Edit text off (the tool again, Esc, another tool, Done): what changed becomes a draft note of
-   * kind `edit`, with its composer open; `quiet` stores it at once (the toolbar is closing).
+   * kind `edit` with the notes from the margin cards; the suggestions stay on the page while the
+   * composer is open. `quiet` stores it at once (the toolbar is closing).
    */
   finishEdit(quiet = false) {
     const base = this.editBase;
     this.editOff?.();
     this.editOff = null;
-    this.editBase = null;
     if (this.tool === 'edit') this.tool = null;
     if (!base) return;
     getSelection()?.removeAllRanges();
     const passages = diffBlocks(base, readBlocks());
+    this.editBase = null;
     if (!passages.length) {
+      this.clearEdits();
       if (!quiet) toasts.show('No text changed');
       return;
     }
-    const hunks = passages.map(({ at: _at, ...h }) => h);
+    this.editEls = passages.map((p) => p.el ?? p.at ?? null);
+    const hunks = passages.map(({ at: _at, el: _el, ...h }, i) => {
+      const note = this.editEls[i] ? this.cardNotes.get(this.editEls[i]!)?.trim() : '';
+      return note ? { ...h, note } : h;
+    });
     const at = passages.find((p) => p.at)?.at ?? null;
     const r = at?.getBoundingClientRect();
     const draft: Draft = {
@@ -574,7 +606,8 @@ export class Review {
       comment: '',
       intent: 'change',
       severity: 'important',
-      at: r ? { x: Math.min(r.right, innerWidth - 360), y: Math.max(8, r.top) } : { x: innerWidth - 360, y: innerHeight - 320 },
+      // the card waits in the corner; the changes and their margin notes stay where they are
+      at: { x: innerWidth - 8, y: innerHeight - 360 },
       locatorP: at ? locate({ kind: 'element', at: { x: r!.left + 4, y: r!.top + 4 } }) : locate({ kind: 'page' }),
     };
     if (quiet) {
@@ -583,6 +616,27 @@ export class Review {
       return;
     }
     this.openDraft(draft);
+  }
+
+  /** Take the suggestions and margin cards off the page (the note was added, cancelled or the toolbar slept). */
+  clearEdits() {
+    clearSuggestions();
+    if (this.editCards.length) this.editCards = [];
+    if (this.editEls.length) this.editEls = [];
+    if (this.cardNotes.size) this.cardNotes = new Map();
+  }
+
+  /** A margin card's note: kept by element while editing, and on the draft's passage once Done. */
+  setCardNote(el: Element, note: string) {
+    const m = new Map(this.cardNotes);
+    if (note.trim()) m.set(el, note.slice(0, 4000));
+    else m.delete(el);
+    this.cardNotes = m;
+    this.draft?.edit?.hunks.forEach((h, i) => {
+      if (this.editEls[i] !== el) return;
+      if (note.trim()) h.note = note.slice(0, 4000);
+      else delete h.note;
+    });
   }
 
   /** The reviewer's note on one passage of the draft's edit. */
@@ -703,6 +757,7 @@ export class Review {
   cancelDraft() {
     if (this.voice?.for === 'draft') void this.cancelVoice();
     this.draft = null;
+    this.clearEdits();
   }
 
   /** Adds and edits in flight, one after another; submit waits for them. */
@@ -730,6 +785,7 @@ export class Review {
     }
     if (!d.comment.trim() && !d.voiceBlobId && d.kind !== 'shot' && d.kind !== 'draw' && d.kind !== 'edit') return void toasts.show('Write a comment or record a voice note');
     this.draft = null;
+    this.clearEdits();
     const job = this.saving.then(async () => {
       let r: { ok: true } | ReviewFailure;
       if (d.id) {
