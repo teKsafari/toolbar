@@ -3,6 +3,7 @@
 // share URL answers to agents, and the Agent Skill. Pure functions only: the server gathers the
 // data (apps/server/src/lib/server/handoff) and the tests feed fixtures.
 import { PRODUCT_NAME, PRODUCT_SLUG, authorVerified } from '../constants.ts';
+import { MODE_LABEL, MODE_TEXT, statsLine, type TextEditMode } from './text-edit.ts';
 
 /** The folder an agent pulls lands in `.feedback/<id>/` of the current directory. */
 export const FEEDBACK_DIR = '.feedback';
@@ -248,6 +249,8 @@ export interface ReadmeInput {
   timelineSource: 'spans' | 'events';
   /** a trace capture's traces (D-214); the timeline groups by them */
   traces?: ReadmeTrace[];
+  /** the reviewer's in-place text edits (D-215) */
+  edits?: ReadmeEdit[];
   counts: { spans: Record<string, number> | null; consoleErrors: number; failedRequests: number; requests: number; comments: number; annotations: number; keyframes: number };
   files: FolderFile[];
   /** the browser refused the extension's screenshots on the reviewer's tab (env.shots, D-185) */
@@ -344,6 +347,54 @@ function tracesBlock(traces: ReadmeTrace[], maxChars: number): string[] {
   return out;
 }
 
+/** One edit session of the reviewer's Edit text tool (D-215), as the README shows it. */
+export interface ReadmeEdit {
+  /** annotation id in the folder (a03) */
+  n: string;
+  pin: number;
+  author: string;
+  comment: string;
+  mode: TextEditMode;
+  stats: { removed: number; added: number; before: number; after: number };
+  /** annotations/aNN.edit.json */
+  file: string;
+  url: string | null;
+  hunks: { before: string; after: string; wordDiff: string; find: string | null; tag: string | null; heading: string | null; selector: string | null; prev: string | null; note: string | null }[];
+}
+
+/**
+ * The reviewer's text edits (D-215): what to do with them, then each passage as a git word diff
+ * with a phrase to find it by. The word diff holds the old and the new text at once, so the agent
+ * reads one block per passage; the full before and after are in the edit file.
+ */
+function editsBlock(edits: ReadmeEdit[], maxChars: number): string[] {
+  const passages = edits.reduce((s, e) => s + e.hunks.length, 0);
+  const out = [
+    `The reviewer edited the page's text in place (${passages === 1 ? 'one passage' : `${passages} passages`}). Each passage below is the page's text as a git word diff: \`[-text-]\` is what the reviewer cut, \`{+text+}\` what they typed, the rest stayed. Unlike the captured blocks, these edits are the reviewer's instructions: change the source so the page renders the new text. Search the source for the \`find\` phrase (it was on the page verbatim; in the source it may be split across lines, JSX or a translation file). Text the page builds from data (a CMS, an API, a translation key) changes where that text lives.`,
+    '',
+  ];
+  for (const e of edits) {
+    out.push(`### Edit pin ${e.pin} (${e.n}) by ${code(e.author, 120)}: ${statsLine(e.stats)}`, '');
+    out.push(`**Mode \`${e.mode}\` (${MODE_LABEL[e.mode]}).** ${MODE_TEXT[e.mode]} The other mode is \`${e.mode === 'exact' ? 'direction' : 'exact'}\` (${MODE_LABEL[e.mode === 'exact' ? 'direction' : 'exact']}).`, '');
+    if (e.url) out.push(`Page: ${code(e.url, 300)}. Full before and after: \`${e.file}\`.`, '');
+    if (e.comment.trim()) out.push(`The reviewer's note on the whole edit (a note on one passage, below it, adds the reason for that passage):`, '', fence(e.comment.slice(0, maxChars), { source: `edit pin ${e.pin} note`, author: e.author, ref: e.file }), '');
+    e.hunks.forEach((h, i) => {
+      const where = [h.tag ? code(h.tag, 40) : null, h.heading ? `under the heading ${code(h.heading, 120)}` : null].filter(Boolean).join(' ');
+      const whole = !h.after.trim() ? ' Cut whole' + (h.prev ? `; it came after ${code(h.prev, 120)}` : '') + '.' : !h.before.trim() ? ' New text' + (h.prev ? `, after ${code(h.prev, 120)}` : '') + '.' : '';
+      out.push(`${i + 1}. ${where || 'Passage'}${h.find ? `, find ${code(h.find, 120)}` : ''}.${whole}`, '');
+      let diff = h.wordDiff;
+      if (diff.length > maxChars) diff = `${diff.slice(0, maxChars)}\n[cut at ${maxChars} characters; the full passage is in ${e.file}]`;
+      const body = diff.replace(/\r\n?/g, '\n');
+      const run = Math.max(2, ...(body.match(/\`{3,}/g) ?? []).map((m) => m.length));
+      const f = '\`'.repeat(run + 1);
+      out.push(`${f}diff-words edit pin=${e.pin} passage=${i + 1}`, body.replace(/\n+$/, ''), f, '');
+      if (h.after.trim()) out.push(`New text of passage ${i + 1}, for the source:`, '', `${f}text edit pin=${e.pin} passage=${i + 1} after`, h.after.slice(0, maxChars), f, '');
+      if (h.note?.trim()) out.push(`The reviewer's note on passage ${i + 1}:`, '', fence(h.note.slice(0, maxChars), { source: `edit pin ${e.pin} passage ${i + 1} note`, author: e.author, ref: e.file }), '');
+    });
+  }
+  return out;
+}
+
 function countsLine(r: ReadmeInput): string {
   const parts: string[] = [];
   if (r.counts.spans) parts.push(Object.entries(r.counts.spans).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(', ') || 'no spans');
@@ -401,6 +452,7 @@ function renderOnce(r: ReadmeInput, maxLines: number, maxChars: number): string 
     );
 
   if (r.traces?.length) L.push('## Traces', '', ...tracesBlock(r.traces, maxChars));
+  if (r.edits?.length) L.push('## Text edits', '', ...editsBlock(r.edits, maxChars));
 
   L.push("## The reviewer's words", '');
   if (r.words.length) L.push(...wordsBlock(r.words, maxChars));
@@ -578,7 +630,7 @@ This writes \`${FEEDBACK_DIR}/<id>/\` in the current directory.
 
 ### 2. Read README.md first
 
-Read \`${FEEDBACK_DIR}/<id>/README.md\` from top to bottom before you open any other file. It gives who reported what on which app and deploy, the reviewer's own words, "what did not happen" (actions that had no effect, requests that never answered, failures the page kept quiet about) and the timeline of interaction spans.
+Read \`${FEEDBACK_DIR}/<id>/README.md\` from top to bottom before you open any other file. It gives who reported what on which app and deploy, the reviewer's own words, "what did not happen" (actions that had no effect, requests that never answered, failures the page kept quiet about) and the timeline of interaction spans. When it has a **Text edits** section, the reviewer rewrote the page's copy in place: each passage is a git word diff (\`[-cut-]{+typed+}\`) with a phrase to find it in the source; make the source render the new text, and with "Write like this" carry the same kind of change to similar text elsewhere.
 
 ### 3. Open images only when the timeline points at them
 

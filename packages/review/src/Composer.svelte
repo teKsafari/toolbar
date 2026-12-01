@@ -6,6 +6,7 @@
   import { onMount, tick } from 'svelte';
   import { Icon } from '@toolbar/ui';
   import { FEEDBACK_INTENTS, FEEDBACK_SEVERITIES } from '@toolbar/shared/areas/reviewer';
+  import { wordDiff } from '@toolbar/shared/areas/text-edit';
   import { review as r } from './state.svelte';
   import { shortSelector } from './page';
   import { fitIn, viewport } from './viewport.svelte';
@@ -30,7 +31,7 @@
     return { x, y: Math.max(a.y + 8, y) };
   });
   const placeholder = $derived(
-    d.kind === 'text' ? 'What is wrong with this text?' : d.kind === 'voice' ? 'Add a few words (optional)' : d.kind === 'draw' || d.kind === 'shot' ? 'What should change here? (optional)' : 'What should change?',
+    d.kind === 'edit' ? 'Why these edits? (optional)' : d.kind === 'text' ? 'What is wrong with this text?' : d.kind === 'voice' ? 'Add a few words (optional)' : d.kind === 'draw' || d.kind === 'shot' ? 'What should change here? (optional)' : 'What should change?',
   );
   /** "1 error and 2 failed requests from the last minute go with it", naming only what is there */
   const contextLine = $derived.by(() => {
@@ -77,6 +78,21 @@
     {#if d.target}<code class="sel">{shortSelector(d.target)}</code>{/if}
   </div>
   {#if d.quote}<blockquote data-testid="review-composer-quote">{d.quote.length > 200 ? d.quote.slice(0, 199) + '…' : d.quote}</blockquote>{/if}
+  {#if d.edit}
+    <!-- D-215: what the agent gets, as the reviewer sees it; then how literally to take it -->
+    <div class="diffs" data-testid="review-edit-diff">
+      {#each d.edit.hunks as h, i (i)}
+        <div class="hunk">
+          <p class="diff">{#each wordDiff(h.before, h.after) as o, k (k)}{#if o.op === '='}<span>{o.text.length > 160 ? o.text.slice(0, 60) + ' … ' + o.text.slice(-60) : o.text}</span>{:else if o.op === '-'}<del>{o.text}</del>{:else}<ins>{o.text}</ins>{/if}{/each}</p>
+          <input class="hnote" type="text" maxlength="4000" placeholder="Note on this change (optional)" aria-label="Note on change {i + 1}" spellcheck="true" value={h.note ?? ''} oninput={(e) => r.setHunkNote(i, e.currentTarget.value)} onkeydown={key} data-testid="review-edit-note" />
+        </div>
+      {/each}
+    </div>
+    <div class="seg" role="radiogroup" aria-label="How the agent should take these edits">
+      <button type="button" role="radio" aria-checked={d.edit.mode === 'exact'} class:on={d.edit.mode === 'exact'} title="The agent puts this wording in the source as you typed it" data-testid="review-edit-exact" onclick={() => r.setEditMode('exact')}>Use this wording</button>
+      <button type="button" role="radio" aria-checked={d.edit.mode === 'direction'} class:on={d.edit.mode === 'direction'} title="The agent applies these edits and makes the same kind of change to similar text elsewhere" data-testid="review-edit-direction" onclick={() => r.setEditMode('direction')}>Write like this</button>
+    </div>
+  {/if}
   <textarea bind:this={box} bind:value={r.draft!.comment} rows="3" {placeholder} onkeydown={key} data-testid="review-comment"></textarea>
   {#if r.askName && !d.id}
     <!-- the embed's reviewers have no account: an optional name, asked once and remembered (D-211) -->
@@ -100,18 +116,20 @@
     </span>
   {/if}
   <div class="row">
-    {#if d.kind !== 'voice' && r.canScreenshot}
+    {#if d.kind !== 'voice' && d.kind !== 'edit' && r.canScreenshot}
       <button type="button" class="ib" aria-label="Screenshot of what the note points at" title="Attach a screenshot" disabled={!!d.cropBlobId || r.busy} data-testid="review-composer-shot" onclick={() => void r.attachShot()}><Icon name="camera" size={16} /></button>
     {/if}
     <button type="button" class="ib" class:rec={r.voice?.for === 'draft'} aria-label={r.voice?.for === 'draft' ? 'Stop the voice note' : 'Record a voice note'} title={r.voice?.for === 'draft' ? 'Stop' : 'Voice note'} disabled={r.adding} data-testid="review-composer-voice-toggle" onclick={() => (r.voice ? void r.stopVoice() : void r.startVoice('draft'))}>
       <Icon name={r.voice?.for === 'draft' ? 'stop' : 'mic'} size={16} />
     </button>
+    {#if d.kind !== 'edit'}
     <select bind:value={r.draft!.intent} aria-label="Intent" data-testid="review-intent">
       {#each FEEDBACK_INTENTS as i (i)}<option value={i}>{i}</option>{/each}
     </select>
     <select bind:value={r.draft!.severity} aria-label="Severity" data-testid="review-severity">
       {#each FEEDBACK_SEVERITIES as s (s)}<option value={s}>{s}</option>{/each}
     </select>
+    {/if}
     <span class="actions">
     {#if d.id}
       <button type="button" class="ib" aria-label="Delete the note" title="Delete" data-testid="review-delete" onclick={() => void r.remove(d.id!)}><Icon name="trash" size={16} /></button>
@@ -139,6 +157,20 @@
   .name::placeholder { color: var(--nb-text-faint); }
   .name:focus { border-color: var(--nb-focus); box-shadow: var(--nb-focus-ring); }
   textarea:focus { border-color: var(--nb-focus); box-shadow: var(--nb-focus-ring); }
+  .diffs { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: var(--nb-radius-md); background: var(--nb-surface-sunken); font: 12px/1.5 var(--nb-font-sans); color: var(--nb-text-body); }
+  .diff { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hunk { display: flex; flex-direction: column; gap: 4px; }
+  .hunk + .hunk { padding-top: 6px; border-top: 1px solid var(--nb-border); }
+  .hnote { all: unset; box-sizing: border-box; width: 100%; height: 26px; padding: 0 8px; border-radius: var(--nb-radius-sm); background: var(--nb-surface); border: 1px solid var(--nb-border); color: var(--nb-text); font: 12px/1 var(--nb-font-sans); }
+  .hnote::placeholder { color: var(--nb-text-faint); }
+  .hnote:focus { border-color: var(--nb-focus); box-shadow: var(--nb-focus-ring); }
+  .diff del { color: var(--nb-danger-text); background: var(--nb-danger-tint); text-decoration: line-through; text-decoration-thickness: 1px; }
+  .diff ins { color: var(--nb-success-text); background: var(--nb-success-tint); text-decoration: none; }
+  .seg { display: flex; padding: 2px; gap: 2px; border-radius: 999px; background: var(--nb-surface-sunken); }
+  .seg button { all: unset; flex: 1; text-align: center; height: 26px; border-radius: 999px; cursor: pointer; font: var(--nb-weight-medium) 12px/26px var(--nb-font-sans); color: var(--nb-text-muted); transition: background-color var(--nb-dur-fast) var(--nb-ease-out), color var(--nb-dur-fast) var(--nb-ease-out); }
+  .seg button:hover { color: var(--nb-text); }
+  .seg button.on { background: var(--nb-surface); color: var(--nb-text); box-shadow: 0 0 0 1px var(--nb-border), var(--nb-shadow-sm, 0 1px 2px rgb(0 0 0 / 0.06)); }
+  .seg button:focus-visible { outline: 2px solid var(--nb-focus); outline-offset: 1px; }
   .crop { display: block; max-width: 100%; max-height: 140px; object-fit: contain; align-self: flex-start; border-radius: var(--nb-radius-sm); border: 1px solid var(--nb-border); background: #fff; }
   .att { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--nb-text-muted); }
   .att.rec { color: var(--nb-danger); }

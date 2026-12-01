@@ -6,6 +6,7 @@
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { authorLabel, authorVerified, type CaptureEvent, type EnvInfo, type Nav, type TargetRef } from '@toolbar/shared';
 import type { Prepared } from '@toolbar/shared/derive';
+import { editStats, searchPhrase, wordDiff, wordDiffText, MODE_TEXT, type TextEdit } from '@toolbar/shared/areas/text-edit';
 import type { TraceTake } from '@toolbar/shared/api';
 import { TRACE_LEAD_MS } from '@toolbar/trace';
 import { redactBody, redactHeaders, redactUrl, scrubText } from '@toolbar/shared/redact';
@@ -22,6 +23,7 @@ import {
   textSources,
   type FolderFile,
   type MaskingPresetName,
+  type ReadmeEdit,
   type ReadmeInput,
   type ReadmeTrace,
   type ReviewerWords,
@@ -60,6 +62,8 @@ export interface AnnotationIn {
     n: number;
     kind: string;
     quote: string | null;
+    /** kind `edit`: the passages the reviewer changed in place (D-215) */
+    edit?: TextEdit | null;
     intent: string;
     severity: string;
     status: string;
@@ -342,6 +346,8 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
   const annText = new Map<string, string>();
   /** reviewer toolbar voice notes, written to voice/ below (D-160) */
   const noteVoices: { n: string; atMs: number | null; voice: NonNullable<NonNullable<AnnotationIn['item']>['voice']> }[] = [];
+  /** the reviewer's in-place text edits, for the README's Text edits section (D-215) */
+  const edits: ReadmeEdit[] = [];
   for (const [i, a] of anns.entries()) {
     const n = `a${pad2(i + 1)}`;
     if (a.item?.voice) noteVoices.push({ n, atMs: a.t != null ? off(a.t) : null, voice: a.item.voice });
@@ -406,6 +412,22 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
     annFile.set(a.id, image ?? voiceRef ?? `annotations/${n}.locator.json`);
     const marked = a.item?.quote ?? (typeof locator.text === 'string' ? locator.text : null);
     if (marked) annText.set(n, marked);
+    let editRef: Record<string, unknown> | null = null;
+    if (a.item?.edit?.hunks?.length) {
+      const ed = a.item.edit;
+      const stats = editStats(ed.hunks);
+      const hunks = ed.hunks.map((h, i) => ({ passage: i + 1, ...h, find: searchPhrase(h.before) || null, wordDiff: wordDiffText(wordDiff(h.before, h.after)) }));
+      const file = `annotations/${n}.edit.json`;
+      add(
+        file,
+        JSON.stringify({ annotation: n, pin: a.item.n, mode: ed.mode, instruction: MODE_TEXT[ed.mode], stats, note: 'before is the page text, after is the same passage once the reviewer edited it on the page; wordDiff is git word-diff ([-removed-]{+added+}); find is a phrase of before to search the source for.', hunks }, null, 2),
+        `annotation ${n}: the reviewer's text edits, before and after per passage, with a word diff`,
+        'application/json',
+      );
+      annFile.set(a.id, file);
+      editRef = { mode: ed.mode, file, passages: hunks.length, stats };
+      edits.push({ n, pin: a.item.n, author: a.author, comment: a.comment ?? '', mode: ed.mode, stats, file, hunks: hunks.map((h) => ({ before: h.before, after: h.after, wordDiff: h.wordDiff, find: h.find, tag: h.tag ?? null, heading: h.heading ?? null, selector: h.selector ?? null, prev: h.prev ?? null, note: h.note ?? null })), url: (a.item.page as { url?: string } | null)?.url ?? null });
+    }
     annJson.push({
       n,
       id: a.id,
@@ -422,6 +444,7 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
             pin: a.item.n,
             kind: a.item.kind,
             quote: a.item.quote,
+            ...(editRef ? { edit: editRef } : {}),
             intent: a.item.intent,
             severity: a.item.severity,
             status: a.item.status,
@@ -532,7 +555,7 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
   /** The file the README points at for an annotation: its image, else its voice note, else its locator. */
   const refOf = (a: Record<string, unknown>) => {
     const v = a.voice as { transcript?: string | null; audio?: string } | undefined;
-    return String(a.image ?? v?.transcript ?? v?.audio ?? a.locator);
+    return String(a.image ?? v?.transcript ?? v?.audio ?? (a.edit as { file?: string } | undefined)?.file ?? a.locator);
   };
   // reviewer notes in time: annotations and voice cues
   // reviewer notes no span names (a toolbar item, or a capture without spans) get a line of their own
@@ -591,7 +614,7 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
       if (a.comment) words.push({ source: label, author: String(a.author), atMs, text: String(a.comment), ref });
       if (a.quote) words.push({ source: `highlighted text of ${a.n}`, author: 'page', atMs, text: String(a.quote), ref });
       if (a.voiceTranscript) words.push({ source: `voice note ${a.n}`, author: String(a.author), atMs, text: String(a.voiceTranscript), ref });
-      if (!a.comment && !a.quote && !a.voiceTranscript) words.push({ source: label, author: String(a.author), atMs, text: '(no words; see the image)', ref });
+      if (!a.comment && !a.quote && !a.voiceTranscript) words.push({ source: label, author: String(a.author), atMs, text: a.edit ? '(no words; the edits are under Text edits)' : '(no words; see the image)', ref });
       const marked = annText.get(String(a.n));
       if (marked && (a.kind === 'element' || a.kind === 'text' || a.kind === 'shot')) wordProbe.set(words[words.length - 1]!, marked);
     } else if (a.comment) words.push({ source: `annotation ${a.n}${a.trace != null ? ` (trace ${a.trace})` : ''}`, author: String(a.author), atMs, text: String(a.comment), ref });
@@ -921,6 +944,7 @@ export async function assembleFolder(d: FolderData, io: FolderIo): Promise<Built
     timeline,
     timelineSource,
     ...(readmeTraces.length ? { traces: readmeTraces } : {}),
+    ...(edits.length ? { edits } : {}),
     counts,
     files: fileIndex,
     hints: netRows.find((n) => n.state !== 'done' || (n.status ?? 0) >= 400) ? [`grep -n '"rid":"${netRows.find((n) => n.state !== 'done' || (n.status ?? 0) >= 400)!.rid}"' network.jsonl   # the first failed request`] : [],

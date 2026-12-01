@@ -8,10 +8,11 @@
   import { review as r, sendingWhat } from './state.svelte';
   import type { ReviewTake } from './platform';
   import { pinPoint, samePage } from './page';
+  import { editStats, statsLine } from '@toolbar/shared/areas/text-edit';
   import { reveal } from './track';
   import { fitIn } from './viewport.svelte';
 
-  const ICON: Record<ReviewItem['kind'], IconName> = { element: 'comment', text: 'text', draw: 'pen', shot: 'camera', voice: 'mic', note: 'comment' };
+  const ICON: Record<ReviewItem['kind'], IconName> = { element: 'comment', text: 'text', draw: 'pen', shot: 'camera', voice: 'mic', note: 'comment', edit: 'text' };
   // beside the dock, on the side away from its anchor corner; fitIn keeps it on screen (D-199)
   const GAP = 10;
   const place = $derived({
@@ -100,7 +101,7 @@
               <button type="button" class="row" disabled={!here} onclick={() => open(it)}>
                 <span class="n">{it.n}</span>
                 <Icon name={ICON[it.kind]} size={13} />
-                <span class="txt">{it.comment || (it.quote ? `"${it.quote}"` : it.voiceBlobId ? 'Voice note' : it.kind === 'draw' ? 'Drawing' : 'Screenshot')}</span>
+                <span class="txt">{it.comment || (it.quote ? `"${it.quote}"` : it.voiceBlobId ? 'Voice note' : it.kind === 'edit' ? `Text edits: ${statsLine(editStats(it.edit?.hunks ?? []))}` : it.kind === 'draw' ? 'Drawing' : 'Screenshot')}</span>
                 {#if it.voiceBlobId}<Icon name="mic" size={12} />{/if}
                 {#if it.context.errors.length || it.context.failedRequests.length}<span class="warn" title="Errors and failed requests attached">{it.context.errors.length + it.context.failedRequests.length}</span>{/if}
                 {#if !here}<span class="muted page">{pathOf(it.page.url)}</span>{/if}

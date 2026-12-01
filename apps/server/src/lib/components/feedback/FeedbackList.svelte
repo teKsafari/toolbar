@@ -8,6 +8,7 @@
   import { authorVerified } from '@toolbar/shared';
   import { onMount } from 'svelte';
   import type { FeedbackItem } from '@toolbar/shared/areas/reviewer';
+  import { editStats, statsLine, wordDiff } from '@toolbar/shared/areas/text-edit';
   import type { Resolution } from '@toolbar/shared/api';
   import { call } from '../viewer/api.ts';
   import { relTime } from '../viewer/time.ts';
@@ -43,8 +44,9 @@
     shot: 'Screenshot',
     voice: 'Voice note',
     note: 'Page',
+    edit: 'Text edit',
   };
-  const KIND_ICON = { element: 'comment', text: 'text', draw: 'pen', shot: 'camera', voice: 'mic', note: 'comment' } as const;
+  const KIND_ICON = { element: 'comment', text: 'text', draw: 'pen', shot: 'camera', voice: 'mic', note: 'comment', edit: 'pen' } as const;
 
   async function load() {
     try {
@@ -115,6 +117,13 @@
             <span class="tag sev-{it.severity}" title="Severity">{it.severity}</span>
           </div>
           {#if it.quote}<blockquote data-testid="feedback-quote">{it.quote}</blockquote>{/if}
+          {#if it.edit}
+            <p class="muted edit-meta" data-testid="feedback-edit-meta">{it.edit.mode === 'exact' ? 'Use this wording' : 'Write like this'} · {statsLine(editStats(it.edit.hunks))}</p>
+            {#each it.edit.hunks as h, i (i)}
+              <p class="diff" data-testid="feedback-edit-diff">{#each wordDiff(h.before, h.after) as o, k (k)}{#if o.op === '='}<span>{o.text}</span>{:else if o.op === '-'}<del>{o.text}</del>{:else}<ins>{o.text}</ins>{/if}{/each}</p>
+              {#if h.note}<p class="comment hnote" data-testid="feedback-edit-note">{h.note}</p>{/if}
+            {/each}
+          {/if}
           {#if it.comment}<p class="comment" data-testid="feedback-comment">{it.comment}</p>{/if}
           {#if it.cropUrl}
             <button type="button" class="crop" onclick={() => (open = open === it.id ? null : it.id)} aria-label="Show the screenshot of pin {it.n} {open === it.id ? 'smaller' : 'larger'}">
@@ -185,6 +194,11 @@
   .sev-blocking { color: var(--nb-danger); border-color: var(--nb-danger); }
   blockquote { margin: 0; padding: 2px 10px; border-left: 2px solid var(--nb-accent); color: var(--nb-text-muted); font-size: var(--nb-text-md); white-space: pre-wrap; }
   .comment { margin: 0; white-space: pre-wrap; font-size: var(--nb-text-base); }
+  .edit-meta { margin: 0; font-size: var(--nb-text-sm); }
+  .hnote { padding-left: 12px; font-size: var(--nb-text-md); color: var(--nb-text-muted); }
+  .diff { margin: 0; padding: 6px 10px; border-left: 2px solid var(--nb-border-strong); white-space: pre-wrap; font-size: var(--nb-text-md); line-height: 1.55; color: var(--nb-text-body); }
+  .diff del { color: var(--nb-danger-text); background: var(--nb-danger-tint); text-decoration: line-through; text-decoration-thickness: 1px; }
+  .diff ins { color: var(--nb-success-text); background: var(--nb-success-tint); text-decoration: none; }
   .crop { all: unset; cursor: zoom-in; align-self: flex-start; max-width: 100%; }
   .crop img { display: block; max-width: min(100%, 320px); max-height: 180px; border-radius: var(--nb-radius-md); border: 1px solid var(--nb-border); object-fit: contain; background: var(--nb-surface-sunken); }
   .crop img.big { max-width: 100%; max-height: none; cursor: zoom-out; }

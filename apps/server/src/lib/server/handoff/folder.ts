@@ -116,6 +116,7 @@ export async function collectFolder(db: Db, rec: RecordingRow): Promise<FolderDa
           n: it.n,
           kind: it.kind,
           quote: it.quote,
+          edit: it.edit,
           intent: it.intent,
           severity: it.severity,
           status: it.status,

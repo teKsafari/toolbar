@@ -36,7 +36,7 @@ This writes `.feedback/<id>/` in the current directory.
 
 ### 2. Read README.md first
 
-Read `.feedback/<id>/README.md` from top to bottom before you open any other file. It gives who reported what on which app and deploy, the reviewer's own words, "what did not happen" (actions that had no effect, requests that never answered, failures the page kept quiet about) and the timeline of interaction spans.
+Read `.feedback/<id>/README.md` from top to bottom before you open any other file. It gives who reported what on which app and deploy, the reviewer's own words, "what did not happen" (actions that had no effect, requests that never answered, failures the page kept quiet about) and the timeline of interaction spans. When it has a **Text edits** section, the reviewer rewrote the page's copy in place: each passage is a git word diff (`[-cut-]{+typed+}`) with a phrase to find it in the source; make the source render the new text, and with "Write like this" carry the same kind of change to similar text elsewhere.
 
 ### 3. Open images only when the timeline points at them
 

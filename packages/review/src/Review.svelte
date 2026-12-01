@@ -63,6 +63,21 @@
 
   // ---- picking and drawing: page pointer events go to us, never to the app (M-11)
   function guard(e: Event): boolean {
+    // Edit text (D-215): presses and keys reach the page's text so the caret and selection work,
+    // but never the app: no link opens, no button acts, no shortcut of the app fires while typing
+    if (r.tool === 'edit') {
+      if (e instanceof KeyboardEvent) {
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && e.shiftKey && (e.key === '.' || e.key === '>' || e.code === 'Period')) return false;
+        if (e.type === 'keydown' && (e.key === 'Escape' || (mod && e.key === 'Enter'))) {
+          r.setTool(null);
+          return true;
+        }
+        e.stopImmediatePropagation();
+        return false;
+      }
+      return e.type === 'click' || e.type === 'dblclick' || e.type === 'auxclick' || e.type === 'dragstart' || e.type === 'contextmenu';
+    }
     if (e instanceof KeyboardEvent) return false;
     const p = e as PointerEvent;
     if (typeof p.clientX !== 'number') return true;
@@ -88,7 +103,7 @@
   });
 
   // ---- keyboard (M-09)
-  const TOOL_KEYS: Record<string, Tool> = { [REVIEW_KEYS.comment]: 'comment', [REVIEW_KEYS.shot]: 'shot', [REVIEW_KEYS.rect]: 'rect', [REVIEW_KEYS.arrow]: 'arrow', [REVIEW_KEYS.freehand]: 'freehand' };
+  const TOOL_KEYS: Record<string, Tool> = { [REVIEW_KEYS.edit]: 'edit', [REVIEW_KEYS.comment]: 'comment', [REVIEW_KEYS.shot]: 'shot', [REVIEW_KEYS.rect]: 'rect', [REVIEW_KEYS.arrow]: 'arrow', [REVIEW_KEYS.freehand]: 'freehand' };
   function onKey(e: KeyboardEvent) {
     if (blocked) return;
     const mod = e.ctrlKey || e.metaKey;
