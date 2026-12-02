@@ -174,7 +174,7 @@ function pageStyles() {
   sheet.replaceSync(
     `del[data-tb-diff]{color:#b91c1c!important;background:rgb(220 38 38 / .12)!important;text-decoration:line-through!important;text-decoration-thickness:1px!important;cursor:pointer;border-radius:2px}
 del[data-tb-diff]:hover{background:rgb(220 38 38 / .22)!important}
-::highlight(${INS}){background-color:rgb(22 163 74 / .22);color:inherit}`,
+ins[data-tb-diff]{color:inherit!important;background:rgb(22 163 74 / .22)!important;text-decoration:none!important;border-radius:2px}`,
   );
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
@@ -258,6 +258,7 @@ export function restoreCut(del: Element) {
 /** Take the struck-through cuts and the typed-word marks off the page: it shows the edited text. */
 export function clearSuggestions() {
   for (const d of document.querySelectorAll('del[data-tb-diff]')) d.remove();
+  for (const i of document.querySelectorAll('ins[data-tb-diff]')) i.replaceWith(...i.childNodes);
   markInserts([]);
 }
 
@@ -276,6 +277,13 @@ function strike(range: Range): HTMLElement[] {
     const start = t === range.startContainer ? range.startOffset : 0;
     const end = t === range.endContainer ? range.endOffset : t.data.length;
     if (end <= start) continue;
+    // the reviewer's own typing: deleting it removes it
+    const typed = t.parentElement.closest('ins[data-tb-diff]');
+    if (typed) {
+      t.deleteData(start, end - start);
+      if (!typed.textContent) typed.remove();
+      continue;
+    }
     let node = t;
     if (end < node.data.length) node.splitText(end);
     if (start > 0) node = node.splitText(start);
@@ -298,6 +306,41 @@ function strike(range: Range): HTMLElement[] {
     if (!dels.includes(del)) dels.push(del);
   }
   return dels;
+}
+
+/** Insert typed text at the caret inside a green mark: the one the caret is in or right after, else a new one. */
+function typeText(text: string) {
+  const sel = getSelection();
+  if (!sel?.rangeCount) return;
+  const r = sel.getRangeAt(0);
+  let node: Node = r.startContainer;
+  let off = r.startOffset;
+  const markOf = (n: Node | null) => (n && n.nodeType === 1 && (n as Element).matches('ins[data-tb-diff]') ? (n as Element) : null);
+  let t: Text | null = null;
+  const inMark = (node.nodeType === 3 ? node.parentElement : (node as Element))?.closest('ins[data-tb-diff]');
+  if (inMark && node.nodeType === 3) t = node as Text;
+  else {
+    // right after a mark: keep typing into it
+    const before = node.nodeType === 3 ? (off === 0 ? node.previousSibling : null) : node.childNodes[off - 1] ?? null;
+    const prev = markOf(before);
+    if (prev) {
+      t = (prev.lastChild as Text | null) ?? prev.appendChild(document.createTextNode(''));
+      off = t.data.length;
+    }
+  }
+  if (!t) {
+    const ins = document.createElement('ins');
+    ins.dataset.tbDiff = '';
+    t = ins.appendChild(document.createTextNode(''));
+    off = 0;
+    r.insertNode(ins);
+  }
+  t.insertData(off, text);
+  const c = document.createRange();
+  c.setStart(t, off + text.length);
+  c.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(c);
 }
 
 const DELETES = /^delete/;
@@ -369,21 +412,24 @@ export function makeEditable(changed: () => void): () => void {
       changed();
       return;
     }
-    if (REPLACES.has(e.inputType) && !sel.isCollapsed) {
-      e.preventDefault();
+    if (!REPLACES.has(e.inputType)) return;
+    const paragraph = e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak';
+    if (paragraph && sel.isCollapsed) return; // a new line: the browser's own
+    e.preventDefault();
+    if (!sel.isCollapsed) {
       const dels = strike(sel.getRangeAt(0));
       if (dels.length) {
         undo.push(...dels);
         caret(dels[dels.length - 1]!, true);
-      }
-      if (e.inputType === 'insertParagraph') document.execCommand('insertParagraph');
-      else if (e.inputType === 'insertLineBreak') document.execCommand('insertLineBreak');
-      else {
-        const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
-        if (text) document.execCommand('insertText', false, text);
-      }
-      changed();
+      } else sel.collapseToEnd();
     }
+    if (e.inputType === 'insertParagraph') document.execCommand('insertParagraph');
+    else if (e.inputType === 'insertLineBreak') document.execCommand('insertLineBreak');
+    else {
+      const text = (e.data ?? e.dataTransfer?.getData('text/plain') ?? '').replace(/\s*\n\s*/g, ' ');
+      if (text) typeText(text);
+    }
+    changed();
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onInput = () => {

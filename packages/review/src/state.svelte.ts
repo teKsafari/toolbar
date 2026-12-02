@@ -11,8 +11,8 @@ import { TOOLBAR_CLOSED_KEY, toolbarClosedOn } from '@toolbar/shared/areas/ext-u
 import { errorText } from './errors';
 import { platform, type ReviewFailure, type ReviewRequestMap, type ReviewRequestType, type ReviewResult, type ReviewTake, type ReviewTrace } from './platform';
 import { docPlacement, place, resolve } from './track';
-import { clearSuggestions, diffBlocks, insertRanges, makeEditable, markInserts, readBlocks, restoreCut, type Block } from './edit';
-import { editStats, statsLine, type TextEdit, type TextEditMode } from '@toolbar/shared/areas/text-edit';
+import { clearSuggestions, diffBlocks, makeEditable, readBlocks, restoreCut, type Block } from './edit';
+import { editStats, statsLine, wordCount, type TextEdit, type TextEditMode } from '@toolbar/shared/areas/text-edit';
 import { anchorOf, elementAt, frameAt, frameOf, labelOf, marksBox, pageInfo, painted, pageSelection, selectionElement, shapesBox, targetOf, visibleRect } from './page';
 
 export type Tool = 'comment' | 'shot' | 'edit' | ShapeType;
@@ -172,7 +172,7 @@ export class Review {
   /** per passage of the draft's edit: the element its margin card sits beside, or null (D-215) */
   editEls: (Element | null)[] = $state.raw([]);
   /** suggestion mode's margin cards: one per changed passage, with its word counts */
-  editCards: { el: Element; removed: number; added: number }[] = $state.raw([]);
+  editCards: { el: Element; label: string }[] = $state.raw([]);
   /** the reviewer's notes in the margin cards, by passage element */
   cardNotes: Map<Element, string> = $state.raw(new Map());
 
@@ -556,10 +556,13 @@ export class Review {
     const base = this.editBase;
     if (!base) return;
     const passages = diffBlocks(base, readBlocks());
-    markInserts(passages.flatMap((p) => (p.el ? insertRanges(p.el, p.before, p.after) : [])));
     this.editCards = passages.flatMap((p) => {
       const el = p.el ?? p.at;
-      return el ? [{ el, ...editStats([p]) }] : [];
+      if (!el) return [];
+      // what the marks in it say: the text struck and the text typed, as the reviewer sees them
+      const cut = [...el.querySelectorAll('del[data-tb-diff]')].map((d) => d.textContent ?? '').join(' ').replace(/\s+/g, ' ').trim();
+      const typed = [...el.querySelectorAll('ins[data-tb-diff]')].map((d) => d.textContent ?? '').join(' ').replace(/\s+/g, ' ').trim();
+      return [{ el, label: changeLabel(cut, typed) }];
     });
   }
 
@@ -1058,6 +1061,18 @@ export class Review {
     await this.refresh();
     await this.refreshTrace();
   }
+}
+
+/** A margin card's line: short changes quoted ("Cut \"q\", added \"p\""), long ones counted. */
+function changeLabel(cut: string, typed: string): string {
+  const say = (s: string) => {
+    const n = wordCount(s);
+    return n <= 4 ? `"${s.length > 32 ? s.slice(0, 31) + '…' : s}"` : `${n} words`;
+  };
+  if (cut && typed) return `Cut ${say(cut)}, added ${say(typed)}`;
+  if (cut) return `Cut ${say(cut)}`;
+  if (typed) return `Added ${say(typed)}`;
+  return 'Changed';
 }
 
 /** "2 traces and 3 notes" */

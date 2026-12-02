@@ -72,6 +72,20 @@ test('edit the page text in place: the agent gets the passages and a word diff',
   await page.keyboard.type('No. Most');
   await select(page, '.faq p', ', ready and eager to help you with any questions you might have');
   await page.keyboard.press('Delete');
+  // one letter replaced and one letter cut: the marks hold exactly those letters
+  await select(page, '.faq h2', 'q');
+  await page.keyboard.type('p');
+  expect(await page.locator('.faq h2 del[data-tb-diff]').allTextContents()).toEqual(['q']);
+  expect(await page.locator('.faq h2 ins[data-tb-diff]').allTextContents()).toEqual(['p']);
+  await select(page, '.faq h3:nth-of-type(2)', 'l');
+  await page.keyboard.press('Backspace');
+  expect(await page.locator('.faq h3 ins[data-tb-diff]').count()).toBe(0);
+  await expect(ui(page, 'review-edit-card').filter({ hasText: 'Cut "q", added "p"' })).toBeVisible();
+  // undo both, so the rest of the test sees the four passages
+  await page.locator('.faq h3 del[data-tb-diff]').click();
+  await page.locator('.faq h2 ins[data-tb-diff]').evaluate((n) => n.remove());
+  await page.locator('.faq h2 del[data-tb-diff]').click();
+  await expect(page.locator('.faq h2')).toHaveText('Frequently asked questions');
   await expect(page.locator('del[data-tb-diff]').first()).toBeVisible();
   await ui(page, 'review-edit-card-note').nth(1).fill('Nobody needs to be told who the product is for twice.');
   await page.evaluate(() => scrollTo(0, 0));
